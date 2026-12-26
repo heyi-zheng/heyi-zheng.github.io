@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="zh-Hans"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow,noarchive,nosnippet"><meta name="referrer" content="no-referrer"><meta name="author" content="Heyi Zheng"><title>把求和算得更准，为什么反而答错了？ · Heyi Zheng</title><link rel="stylesheet" href="note.css"></head>
+<body><main><section class="sheet"><article id="en" lang="en"><header class="title"><h1>Why does a more accurate sum give the wrong permutation?</h1><div class="byline"><a href="https://heyi-zheng.github.io/" rel="noreferrer">Heyi Zheng</a> · 2026-12-26 · Research draft · <a class="switch" href="#zh" lang="zh-Hans">中文</a></div></header>
+<p>Give a Transformer 64 permutations of five points and ask for their composition. For example, <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mo stretchy="false">(</mo><mn>23145</mn><mo stretchy="false">)</mo></mrow><annotation encoding="application/x-tex">(23145)</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mopen">(</span><span class="mord">23145</span><span class="mclose">)</span></span></span></span> sends 1 to 2, 2 to 3 and 3 back to 1, leaving the other two points fixed.</p>
+<p>I set the weights of a four-layer causal Transformer by hand and ran it on an RTX 4090. In one forward pass, with no chain of thought, it reports the images of all five points at the equals sign. A prediction counts only if all five entries are correct.</p>
+<p>On 1,024 fresh random inputs I changed how a small set of dot products in the second feed-forward block were summed.</p>
+<table>
+<thead>
+<tr>
+<th>Summation</th>
+<th style="text-align:right">Correct compositions</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Default PyTorch path, batch size 4</td>
+<td style="text-align:right">1,024 / 1,024</td>
+</tr>
+<tr>
+<td>FP64 on those dot products, sufficient for exact sums here</td>
+<td style="text-align:right">12 / 1,024</td>
+</tr>
+</tbody>
+</table>
+<p>All twelve correct answers in the second row were the identity. With exact sums the model returned the identity for every input.</p>
+<h2>What happens inside a dot product?</h2>
+<p>Split the sequence into eight blocks. Layer two computes their products in parallel. Layer four combines the eight results.</p>
+<p>Consider a single starting point. Where to look in the second permutation depends on where the first one sent the point. How can one dot product do that?</p>
+<p>The low bits of the running sum encode the current point. Each permutation contributes a sequence of products whose exact sum is zero. Which low bits survive the next addition depends on the range of the running sum. Choosing the products carefully lets us send each of the five starting points to its prescribed destination.</p>
+<p>This makes a prediction about order. Reverse the order in which layer four reads the eight blocks, keeping the order within each block. The model now gets 13 of the original answers right. <strong>Scored against the product in reversed block order, it gets all 1,024 right.</strong></p>
+<h2>What happens at batch size one?</h2>
+<p>I tried four batch sizes during development and fixed the batch size at four before the main evaluation. On a separate set of 64 examples, running one example at a time gave zero correct answers.</p>
+<p>Each input has 449 characters. I padded just the two output projections in layers two and four from 449 to <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mn>4</mn><mo>×</mo><mn>449</mn><mo>=</mo><mn>1796</mn></mrow><annotation encoding="application/x-tex">4\times449=1796</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.7278em;vertical-align:-0.0833em;"></span><span class="mord">4</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">×</span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">449</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">1796</span></span></span></span> rows with zeros and discarded the extra rows after each projection. All 64 answers were correct again.</p>
+<p>I set the weights by hand. The task, input format, width and head count follow <a target="_blank" rel="noopener noreferrer" href="https://arxiv.org/html/2402.12875v4#A1">Li et al., Appendix A</a>. Whether training can find similar weights remains open.</p>
+<p><a href="proof/index.html#en">Construction, controls and reproduction materials</a></p>
+</article>
+<article id="zh" lang="zh-Hans"><header class="title"><h1>把求和算得更准，为什么反而答错了？</h1><div class="byline"><a href="https://heyi-zheng.github.io/" rel="noreferrer">郑和易</a> · 2026-12-26 · 研究手稿 · <a class="switch" href="#en" lang="en">English</a></div></header>
+<p>给一个 Transformer 依次输入 64 个五元置换，要求它输出这 64 个置换的复合。比如 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mo stretchy="false">(</mo><mn>23145</mn><mo stretchy="false">)</mo></mrow><annotation encoding="application/x-tex">(23145)</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mopen">(</span><span class="mord">23145</span><span class="mclose">)</span></span></span></span> 表示把 1 送到 2，2 送到 3，3 送回 1，另外两点不动。</p>
+<p>我在 RTX 4090 上手工设定了一个四层因果 Transformer 的权重。它只做一次前向计算，在等号处同时给出五个点的去向，不写 CoT。五个都对才算答对。</p>
+<p>在 1,024 条新的随机输入上，我只改了第二层前馈网络里一小部分点积的求和方式。</p>
+<table>
+<thead>
+<tr>
+<th>求和方式</th>
+<th style="text-align:right">答对的题数</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>PyTorch 默认实现，batch size 为 4</td>
+<td style="text-align:right">1,024 / 1,024</td>
+</tr>
+<tr>
+<td>把这些点积换成足以精确求和的 FP64</td>
+<td style="text-align:right">12 / 1,024</td>
+</tr>
+</tbody>
+</table>
+<p>第二行的 12 道题有一个共同点。它们的答案都是恒等置换。换成精确求和后，模型对所有输入都给出了这个答案。</p>
+<h2>一个点积里发生了什么？</h2>
+<p>把 64 个置换分成八段。第二层分别计算每段的积，第四层再把八个结果合并。</p>
+<p>难点在第二层。从最右边开始，先把一个点送到新的位置，才知道左边那个置换应该查哪一项。一个点积怎么做这件事？</p>
+<p>把当前点的编号存在浮点小计的低几位里。每个置换对应一串乘积，这些乘积的精确和都是零。但小计落在不同的数值区间时，加上同一组数，能留下来的低位不同。选好这些数，就可以让五个起点分别走到指定的终点。</p>
+<p>这样一来，八段的读取顺序也有了可检验的后果。只把第四层读取八段的顺序反过来，段内顺序不变。按原答案评分，模型答对 13 题。<strong>按八段倒序复合后的答案评分，1,024 题全部正确。</strong></p>
+<h2>换个 batch size 呢？</h2>
+<p>开发时我试过四种批量，选定 4 后才做上面的测试。在另外 64 道题上，单条推理时，模型一道也没答对。</p>
+<p>每条输入有 449 个字符。只在第二、四层的两次输出投影前补零，把矩阵从 449 行补到 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mn>4</mn><mo>×</mo><mn>449</mn><mo>=</mo><mn>1796</mn></mrow><annotation encoding="application/x-tex">4\times449=1796</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.7278em;vertical-align:-0.0833em;"></span><span class="mord">4</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">×</span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">449</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">1796</span></span></span></span> 行，算完丢掉多余的行。原来的 64 道题又全部答对了。</p>
+<p>实验沿用了 <a target="_blank" rel="noopener noreferrer" href="https://arxiv.org/html/2402.12875v4#A1">Li 等人的置换任务和实验中的宽度、头数与输入格式</a>。这里测的是一组参数在给定实现上能做什么。训练能否找到类似的参数，仍是一个独立的问题。</p>
+<p><a href="proof/index.html#zh">构造、对照与复现材料</a></p>
+</article></section></main>
+<script>function language(){const a=document.querySelector(location.hash==="#en"?"#en":"#zh");document.documentElement.lang=a.lang;document.title=a.querySelector("h1").textContent+" · Heyi Zheng"}language();addEventListener("hashchange",language)</script></body></html>
