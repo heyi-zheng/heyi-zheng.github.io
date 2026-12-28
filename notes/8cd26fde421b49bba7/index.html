@@ -21,7 +21,7 @@ article :is(h2,h3):target,.part:target>summary{color:var(--link)}
 @media(max-width:520px){article :is(td,th){padding-right:.55em;font-size:.93em}article table{line-height:1.6}article .byline{line-height:1.9}}
 </style></head>
 <body><main><section class="sheet">
-<article id="en" lang="en"><header class="title"><h1>How much computation fits in a floating-point sum?</h1><div class="byline"><a href="https://heyi-zheng.github.io/" rel="noreferrer">Heyi Zheng</a> · First posted 2026-12-25 · Revised 2026-12-27 · Research draft · <a class="switch" href="#zh" lang="zh-Hans">中文</a></div></header>
+<article id="en" lang="en"><header class="title"><h1>How much computation fits in a floating-point sum?</h1><div class="byline"><a href="https://heyi-zheng.github.io/" rel="noreferrer">Heyi Zheng</a> · First posted 2026-12-25 · Revised 2026-12-28 · Research draft · <a class="switch" href="#zh" lang="zh-Hans">中文</a></div></header>
 <p>I set the weights of a four-layer causal Transformer by hand on an RTX 4090. Given a sequence of 64 permutations of five objects, it had to report where all five objects ended up in a single forward pass, without a chain of thought (CoT). A single wrong image counted as a wrong answer.</p>
 <p>At a batch size of four, the model got all 1,024 fresh examples right. I switched a small subset of the dot products in the second feedforward layer to FP64, enough to sum them exactly, and ran the same test again.</p>
 <p>This time it got 12 right.</p>
@@ -169,8 +169,53 @@ M834 80h400000v40h-400000z"/></svg></span></span></span><span class="vlist-s">�
 <p>With those same weights, 11 of the 36 lengths from 1 to 36 produced errors. The shortest failing input had a single permutation.</p>
 <p>I took the same vectors entering a linear layer and varied only how many times they were repeated. This reproduced all 11 failing lengths. I then ran both projections in tiles of 2,048 rows, padding with zeros and discarding the extra rows afterward. On a fresh set the model got all 2,304 examples across the 36 lengths right.</p>
 <p>Padding costs extra computation. These experiments test specific weights on specific implementations. How training might find similar weights is a separate question. <a href="proof/#shape-en">Settings, failures and reproduction files</a></p>
+<h2 id="digits-en">Can we predict the GPU’s wrong answers?</h2>
+<p>This time I used the <a target="_blank" rel="noopener noreferrer" href="https://arxiv.org/pdf/2402.12875v4#page=21">character format in Appendix A of Li et al.</a> Each permutation takes seven characters, as in <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mo stretchy="false">(</mo><mn>21345</mn><mo stretchy="false">)</mo></mrow><annotation encoding="application/x-tex">(21345)</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mopen">(</span><span class="mord">21345</span><span class="mclose">)</span></span></span></span>. An equals sign ends the input. There are no extra positions and no CoT.</p>
+<p>First, each position reads nearby digits and composes a short run of permutations. A second pass links those products together. Both passes use PyTorch’s default causal BF16 attention on an RTX 4090 with <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>Q</mi><mo>=</mo><mi>K</mi><mo>=</mo><mn>0</mn></mrow><annotation encoding="application/x-tex">Q=K=0</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8778em;vertical-align:-0.1944em;"></span><span class="mord mathnormal">Q</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord mathnormal" style="margin-right:0.07153em;">K</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">0</span></span></span></span>. The construction also uses hand-coded lookups and permutation products within a row.</p>
+<p>On the first attempt, 29 of 147 sequences had at least one incorrect prefix.</p>
+<p>What happens if the kernel splits a long reduction into several pieces and each starts at zero? Apply <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mo stretchy="false">(</mo><mn>21345</mn><mo stretchy="false">)</mo></mrow><annotation encoding="application/x-tex">(21345)</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mopen">(</span><span class="mord">21345</span><span class="mclose">)</span></span></span></span> and then <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mo stretchy="false">(</mo><mn>13245</mn><mo stretchy="false">)</mo></mrow><annotation encoding="application/x-tex">(13245)</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mopen">(</span><span class="mord">13245</span><span class="mclose">)</span></span></span></span>. Point 1 should go to 2 and then to 3. If the second piece starts from scratch, it still sees point 1. It has no way to know that it should be moving point 2.</p>
+<p>I wrote down a prediction for the split count, chose 16 lengths near scheduling boundaries and drew a fresh problem at each length. Both calls used 384 columns. Only the grouping into heads changed.</p>
+<table>
+<thead>
+<tr>
+<th>Heads × head dimension</th>
+<th style="text-align:right">Predicted unsplit</th>
+<th style="text-align:right">All prefixes correct</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>6 × 64</td>
+<td style="text-align:right">3/16</td>
+<td style="text-align:right">3/16</td>
+</tr>
+<tr>
+<td>12 × 32</td>
+<td style="text-align:right">7/16</td>
+<td style="text-align:right">7/16</td>
+</tr>
+<tr>
+<td>24 × 16</td>
+<td style="text-align:right">14/16</td>
+<td style="text-align:right">14/16</td>
+</tr>
+<tr>
+<td>48 × 8</td>
+<td style="text-align:right">16/16</td>
+<td style="text-align:right">16/16</td>
+</tr>
+</tbody>
+</table>
+<p>I then replayed just the second call with identical input across all four layouts. For each predicted split, I computed where its own product sent the five points and combined the results as the kernel would.</p>
+<p><strong>All 370,620 integer readings matched the predictions, including 23,898 that differed from the unsplit readings.</strong></p>
+<p>With 48 heads, the two batches together covered 163 sequences and 154,205 positions. The longest contained 1,831 permutations. All five images were correct at every position. <a href="proof/#digits-en">Split predictions, controls and per-sequence records</a></p>
+<h3 id="online-en">What can an attention map miss?</h3>
+<p>Give one head a table of 30 rows of 64 bits. Keep <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>K</mi><mo separator="true">,</mo><mi>V</mi></mrow><annotation encoding="application/x-tex">K,V</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8778em;vertical-align:-0.1944em;"></span><span class="mord mathnormal" style="margin-right:0.07153em;">K</span><span class="mpunct">,</span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord mathnormal" style="margin-right:0.22222em;">V</span></span></span></span> fixed and change only the final query to select a row.</p>
+<p>Computing softmax separately in FP32 gives bitwise identical attention maps for all 30 queries. The exact real weighted sum is always zero. Yet the signs of the default BF16 attention outputs on the 4090 recover the selected row. All 7,680 bits on four fresh tables were correct.</p>
+<p>The address is encoded in <strong>when the old partial sum gets rescaled</strong>. The kernel keeps a running maximum as it scans the data. A new maximum forces a change of scale for the values already accumulated. The block that coincides with this change gets to write its 64 bits.</p>
+<p>Each record takes 128 positions. The output magnitude is only about <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mn>7.3</mn><mo>×</mo><msup><mn>10</mn><mrow><mo>−</mo><mn>12</mn></mrow></msup></mrow><annotation encoding="application/x-tex">7.3\times10^{-12}</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.7278em;vertical-align:-0.0833em;"></span><span class="mord">7.3</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">×</span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:0.8141em;"></span><span class="mord">1</span><span class="mord"><span class="mord">0</span><span class="msupsub"><span class="vlist-t"><span class="vlist-r"><span class="vlist" style="height:0.8141em;"><span style="top:-3.063em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mtight">−</span><span class="mord mtight">12</span></span></span></span></span></span></span></span></span></span></span></span>. Adding it directly to a BF16 residual of order one would erase it. <a href="proof/#online-en">How a two-step change survives</a></p>
 <nav><a href="proof/#en">All statements, proofs and supplements →</a></nav></article>
-<article id="zh" lang="zh-Hans"><header class="title"><h1>一次浮点求和里，藏着多少计算？</h1><div class="byline"><a href="https://heyi-zheng.github.io/" rel="noreferrer">郑和易</a> · 首版 2026-12-25 · 增订 2026-12-27 · 研究手稿 · <a class="switch" href="#en" lang="en">English</a></div></header>
+<article id="zh" lang="zh-Hans"><header class="title"><h1>一次浮点求和里，藏着多少计算？</h1><div class="byline"><a href="https://heyi-zheng.github.io/" rel="noreferrer">郑和易</a> · 首版 2026-12-25 · 增订 2026-12-28 · 研究手稿 · <a class="switch" href="#en" lang="en">English</a></div></header>
 <p>我在 RTX 4090 上手工设定了一个四层因果 Transformer 的权重，让它依次读入 64 个五元置换，一次给出复合后五个点各自的去向。五个都对才算答对，不写 CoT。</p>
 <p>每批 4 道，在 1,024 道新题上，模型答对了 1,024 道。我把第二层前馈网络里一小部分点积换成足以精确求和的 FP64，又测了一遍。</p>
 <p>这次答对了 12 道。</p>
@@ -317,6 +362,51 @@ M834 80h400000v40h-400000z"/></svg></span></span></span><span class="vlist-s">�
 <p>同一组权重，从 1 个置换测到 36 个，却有 11 种长度出错。最短的那种只给了一个置换。</p>
 <p>取出送进线性层的同一批向量，权重不动，只改这些向量重复多少遍，恰好重现了全部 11 种失败。于是我让两处投影每次都按 2,048 行算，不足就补零，算完丢掉多余的行。换一批题，36 种长度共 2,304 道，全部答对。</p>
 <p>补零要花额外计算。这里测的是给定参数在具体实现上能做什么。至于训练能不能找到这样的参数，又是一个问题。<a href="proof/#shape-zh">实验设置、失败记录与复现包</a></p>
+<h2 id="digits-zh">能不能提前算出 GPU 会答错什么？</h2>
+<p>这次直接用 <a target="_blank" rel="noopener noreferrer" href="https://arxiv.org/pdf/2402.12875v4#page=21">Li 等人附录 A 的输入</a>。一枚置换写成七个字符，比如 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mo stretchy="false">(</mo><mn>21345</mn><mo stretchy="false">)</mo></mrow><annotation encoding="application/x-tex">(21345)</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mopen">(</span><span class="mord">21345</span><span class="mclose">)</span></span></span></span>。最后放一个等号。原文有多长就读多长，不写 CoT。</p>
+<p>我把计算分成两步。先在每个位置读出附近的数字，把一小段置换合成一个。再把各段的结果接起来。两次都用 4090 上 PyTorch 默认的 BF16 因果注意力，<span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>Q</mi><mo>=</mo><mi>K</mi><mo>=</mo><mn>0</mn></mrow><annotation encoding="application/x-tex">Q=K=0</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8778em;vertical-align:-0.1944em;"></span><span class="mord mathnormal">Q</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord mathnormal" style="margin-right:0.07153em;">K</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">0</span></span></span></span>，中间还有手写的逐行查表和置换复合。</p>
+<p>第一次试，147 道里有 29 道没能把每个位置都算对。</p>
+<p>假设内核把长和切成了几片，每片的小计都从零开始，会发生什么？举个例子，按作用顺序先做 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mo stretchy="false">(</mo><mn>21345</mn><mo stretchy="false">)</mo></mrow><annotation encoding="application/x-tex">(21345)</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mopen">(</span><span class="mord">21345</span><span class="mclose">)</span></span></span></span>，再做 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mo stretchy="false">(</mo><mn>13245</mn><mo stretchy="false">)</mo></mrow><annotation encoding="application/x-tex">(13245)</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mopen">(</span><span class="mord">13245</span><span class="mclose">)</span></span></span></span>。点 1 应该先到 2，再到 3。如果第二片从头算，它看到的还是点 1，根本不知道自己该把 2 送到哪里去。</p>
+<p>按这个想法，先写下切分规则，再挑 16 种靠近切分边界的长度，各抽一道新题。每次注意力都用同样的 384 列，只改怎么分头。</p>
+<table>
+<thead>
+<tr>
+<th>头数 × 每头维度</th>
+<th style="text-align:right">预计不分片</th>
+<th style="text-align:right">每个前缀都答对</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>6 × 64</td>
+<td style="text-align:right">3/16</td>
+<td style="text-align:right">3/16</td>
+</tr>
+<tr>
+<td>12 × 32</td>
+<td style="text-align:right">7/16</td>
+<td style="text-align:right">7/16</td>
+</tr>
+<tr>
+<td>24 × 16</td>
+<td style="text-align:right">14/16</td>
+<td style="text-align:right">14/16</td>
+</tr>
+<tr>
+<td>48 × 8</td>
+<td style="text-align:right">16/16</td>
+<td style="text-align:right">16/16</td>
+</tr>
+</tbody>
+</table>
+<p>再单独取出第二次注意力，给四种分头完全相同的输入。我按切分规则算出了每一片分别把五个点送去了哪里，再按内核的方式合并。</p>
+<p><strong>370,620 个整数读数全部预测正确，包括其中 23,898 个和不分片时不同的读数。</strong></p>
+<p>用 48 头把前后两批一起跑，最长的一题有 1,831 枚置换。163 串，154,205 个位置，五个点的去向全部正确。<a href="proof/#digits-zh">分片预测、对照和逐题记录</a></p>
+<h3 id="online-zh">看到了注意力图，还会漏掉什么？</h3>
+<p>给一个头一张表，30 行，每行 64 个 bit。固定 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>K</mi><mo separator="true">,</mo><mi>V</mi></mrow><annotation encoding="application/x-tex">K,V</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8778em;vertical-align:-0.1944em;"></span><span class="mord mathnormal" style="margin-right:0.07153em;">K</span><span class="mpunct">,</span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord mathnormal" style="margin-right:0.22222em;">V</span></span></span></span>，只换最后一个位置的查询，指定要读哪一行。</p>
+<p>把 softmax 单独算出来存成 FP32，30 次得到的注意力图逐位相同。精确实数下的加权和永远是零。直接用 4090 上的默认 BF16 注意力，看输出的正负号，却能读出指定的那一行。四张新表，7,680 位全对。</p>
+<p>地址藏在<strong>旧的小计什么时候被缩小</strong>。内核一边读数据一边更新目前见过的最大分数。遇到更大的分数时，已经累加过的值要换一次尺度。哪一块恰好赶上这次变化，哪一块就能把自己的 64 位写进去。</p>
+<p>这个例子每条记录占 128 个位置，输出绝对值只有约 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mn>7.3</mn><mo>×</mo><msup><mn>10</mn><mrow><mo>−</mo><mn>12</mn></mrow></msup></mrow><annotation encoding="application/x-tex">7.3\times10^{-12}</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.7278em;vertical-align:-0.0833em;"></span><span class="mord">7.3</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">×</span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:0.8141em;"></span><span class="mord">1</span><span class="mord"><span class="mord">0</span><span class="msupsub"><span class="vlist-t"><span class="vlist-r"><span class="vlist" style="height:0.8141em;"><span style="top:-3.063em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mtight">−</span><span class="mord mtight">12</span></span></span></span></span></span></span></span></span></span></span></span>。把它直接加到量级为 1 的 BF16 残差上，信号就没了。<a href="proof/#online-zh">两格之差是怎么留下来的？</a></p>
 <nav><a href="proof/#zh">完整陈述、证明与补充材料 →</a></nav></article>
 </section></main>
 <script>
